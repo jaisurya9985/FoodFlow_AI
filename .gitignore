@@ -16,3 +16,4 @@ food_bridge_ai/sha1.txt
 # ML server diagnostics
 ml_server/debug_load.txt
 ml_server/error*.txt
+.freebuff/

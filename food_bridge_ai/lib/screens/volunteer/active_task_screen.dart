@@ -22,7 +22,9 @@ class ActiveTaskScreen extends StatefulWidget {
 
 class _ActiveTaskScreenState extends State<ActiveTaskScreen> {
   final DateTime _startTime = DateTime.now();
+  final MapController _mapController = MapController();
   bool _dialogShown = false;
+  bool _hasCenteredOnDropoff = false;
 
   Future<void> _markPickedUp() async {
     final prov = context.read<DonationProvider>();
@@ -114,38 +116,63 @@ class _ActiveTaskScreenState extends State<ActiveTaskScreen> {
       ),
       body: Column(
         children: [
-          // Map
+          // Read the live donation status so the route changes immediately
+          // when the volunteer marks the food as picked up.
           Expanded(
             flex: 4,
-            child: StreamBuilder<UserModel?>(
-              stream: currentUid.isEmpty ? const Stream<UserModel?>.empty() : FirebaseService.userStream(currentUid),
-              builder: (context, volunteerSnap) {
-                final volunteerLocation = volunteerSnap.data?.location;
-                final currentLatLng = volunteerLocation == null
-                    ? pickupLatLng
-                    : LatLng(volunteerLocation.lat, volunteerLocation.lng);
+            child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('donations')
+                  .doc(d.id)
+                  .snapshots(),
+              builder: (context, donationSnap) {
+                final liveDonation = donationSnap.data?.exists == true
+                    ? DonationModel.fromFirestore(donationSnap.data!)
+                    : d;
+                final isPickedUp = liveDonation.status == DonationStatus.pickedUp ||
+                    liveDonation.status == DonationStatus.delivered;
 
                 return StreamBuilder<UserModel?>(
-                  stream: d.matchedNGOId == null
-                      ? const Stream<UserModel?>.empty()
-                      : FirebaseService.userStream(d.matchedNGOId!),
-                  builder: (context, ngoSnap) {
-                    final ngoLocation = ngoSnap.data?.location;
-                    final ngoLatLng = ngoLocation == null
-                        ? null
-                        : LatLng(ngoLocation.lat, ngoLocation.lng);
+                  stream: currentUid.isEmpty ? const Stream<UserModel?>.empty() : FirebaseService.userStream(currentUid),
+                  builder: (context, volunteerSnap) {
+                    final volunteerLocation = volunteerSnap.data?.location;
+                    final currentLatLng = volunteerLocation == null
+                        ? pickupLatLng
+                        : LatLng(volunteerLocation.lat, volunteerLocation.lng);
 
-                    final routePoints = <LatLng>[
-                      currentLatLng,
-                      if (d.status == DonationStatus.pickedUp && ngoLatLng != null)
-                        ngoLatLng
-                      else
-                        pickupLatLng,
-                    ];
+                    return StreamBuilder<UserModel?>(
+                      stream: liveDonation.matchedNGOId == null
+                          ? const Stream<UserModel?>.empty()
+                          : FirebaseService.userStream(liveDonation.matchedNGOId!),
+                      builder: (context, ngoSnap) {
+                        final ngoLocation = ngoSnap.data?.location;
+                        final ngoLatLng = ngoLocation == null
+                            ? null
+                            : LatLng(ngoLocation.lat, ngoLocation.lng);
+                        final destination = isPickedUp && ngoLatLng != null
+                            ? ngoLatLng
+                            : pickupLatLng;
+
+                        if (isPickedUp && ngoLatLng != null && !_hasCenteredOnDropoff) {
+                          _hasCenteredOnDropoff = true;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) {
+                              _mapController.fitCamera(
+                                CameraFit.coordinates(
+                                  coordinates: [currentLatLng, ngoLatLng],
+                                  padding: const EdgeInsets.fromLTRB(40, 120, 40, 40),
+                                ),
+                              );
+                            }
+                          });
+                        }
+
+                        final routePoints = <LatLng>[currentLatLng, destination];
 
                     return Stack(
                       children: [
                         FlutterMap(
+                          mapController: _mapController,
                           options: MapOptions(
                             initialCenter: currentLatLng,
                             initialZoom: 13.5,
@@ -236,22 +263,24 @@ class _ActiveTaskScreenState extends State<ActiveTaskScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  d.status == DonationStatus.pickedUp
+                                  isPickedUp
                                       ? 'Head to NGO drop-off'
                                       : 'Navigate to donor pickup',
                                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.textDark),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  d.status == DonationStatus.pickedUp
-                                      ? 'Pickup done. Take the shortest path to the NGO now.'
+                                  isPickedUp
+                                      ? (ngoLatLng == null
+                                          ? 'The NGO has not added a delivery location yet.'
+                                          : 'Pickup complete. The map now shows the NGO drop-off location.')
                                       : 'Follow the route to collect the food from the donor.',
                                   style: const TextStyle(fontSize: 11, color: AppColors.textMedium),
                                 ),
                                 if (volunteerLocation != null) ...[
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Distance to pickup: ${LocationService.formatDistance(LocationService.calculateDistance(currentLatLng.latitude, currentLatLng.longitude, pickupLatLng.latitude, pickupLatLng.longitude))}',
+                                    'Distance to ${isPickedUp ? "NGO" : "pickup"}: ${LocationService.formatDistance(LocationService.calculateDistance(currentLatLng.latitude, currentLatLng.longitude, destination.latitude, destination.longitude))}',
                                     style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.mossGreen),
                                   ),
                                 ],
@@ -263,6 +292,8 @@ class _ActiveTaskScreenState extends State<ActiveTaskScreen> {
                     );
                   },
                 );
+                    },
+                  );
               },
             ),
           ),
@@ -305,55 +336,47 @@ class _ActiveTaskScreenState extends State<ActiveTaskScreen> {
                 const SizedBox(height: 16),
 
                 // Location row
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceGrey,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(children: [
-                    _LocationRow(
-                      icon: Icons.restaurant_rounded,
-                      color: AppColors.amber,
-                      label: 'Pickup',
-                      address: d.pickupLocation.address,
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.only(left: 24),
-                      child: Divider(),
-                    ),
-                    _LocationRow(
-                      icon: Icons.volunteer_activism_rounded,
-                      color: AppColors.mossGreen,
-                      label: 'Dropoff',
-                      address: d.matchedNGOName ?? 'NGO Location',
-                    ),
-                  ]),
-                ),
-
-                const SizedBox(height: 16),
-
-                StreamBuilder<UserModel?>(
-                  stream: d.matchedNGOId == null ? const Stream<UserModel?>.empty() : FirebaseService.userStream(d.matchedNGOId!),
-                  builder: (context, ngoSnap) {
-                    final ngoLoc = ngoSnap.data?.location;
-                    if (ngoLoc == null) {
-                      return const SizedBox.shrink();
-                    }
+                StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                  stream: FirebaseFirestore.instance
+                      .collection('donations')
+                      .doc(d.id)
+                      .snapshots(),
+                  builder: (context, donationSnap) {
+                    final liveDonation = donationSnap.data?.exists == true
+                        ? DonationModel.fromFirestore(donationSnap.data!)
+                        : d;
+                    final pickedUp =
+                        liveDonation.status == DonationStatus.pickedUp ||
+                            liveDonation.status == DonationStatus.delivered;
                     return Container(
-                      width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: AppColors.surfaceGrey,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Text(
-                        'NGO route ready. The drop-off map will follow ${d.matchedNGOName ?? "the NGO"} as soon as pickup is marked complete.',
-                        style: const TextStyle(fontSize: 12, color: AppColors.textDark, height: 1.4),
-                      ),
+                      child: Column(children: [
+                        _LocationRow(
+                          icon: Icons.restaurant_rounded,
+                          color: AppColors.amber,
+                          label: 'Pickup',
+                          address: liveDonation.pickupLocation.address,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.only(left: 24),
+                          child: Divider(),
+                        ),
+                        _LocationRow(
+                          icon: Icons.volunteer_activism_rounded,
+                          color: AppColors.mossGreen,
+                          label: pickedUp ? 'Current destination' : 'Dropoff',
+                          address: liveDonation.matchedNGOName ?? 'NGO Location',
+                        ),
+                      ]),
                     );
                   },
                 ),
+
+                const SizedBox(height: 16),
 
                 const SizedBox(height: 16),
 

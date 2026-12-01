@@ -7,6 +7,7 @@ import '../providers/user_provider.dart';
 import '../models/donation_model.dart';
 import '../models/user_model.dart';
 import '../services/ml_service.dart';
+import '../services/location_service.dart';
 import '../utils/app_colors.dart';
 import 'splash_screen.dart';
 
@@ -18,6 +19,40 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
+  bool _savingNgoLocation = false;
+
+  Future<void> _saveNgoLocation(String uid) async {
+    setState(() => _savingNgoLocation = true);
+    try {
+      final position = await LocationService.getCurrentPosition();
+      if (!mounted) return;
+      if (position == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Enable location services and grant location permission, then try again.'),
+          ),
+        );
+        return;
+      }
+
+      await FirebaseService.updateUserLocation(
+        uid,
+        UserLocation(lat: position.latitude, lng: position.longitude),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('NGO location saved. Volunteers can now see this drop-off point.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save NGO location: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingNgoLocation = false);
+    }
+  }
+
   void _showIPDialog(BuildContext context) {
     final controller = TextEditingController(text: MLService.baseUrl);
     showDialog(
@@ -295,6 +330,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     child: Column(
                       children: [
+                        if (user.role == UserRole.ngo) ...[
+                          StreamBuilder<UserModel?>(
+                            stream: FirebaseService.userStream(user.uid),
+                            initialData: user,
+                            builder: (context, snapshot) {
+                              final location = snapshot.data?.location;
+                              final hasLocation = location != null &&
+                                  location.lat.abs() <= 90 &&
+                                  location.lng.abs() <= 180 &&
+                                  (location.lat != 0 || location.lng != 0);
+                              return _SettingsRow(
+                                icon: Icons.location_city_rounded,
+                                label: 'NGO drop-off location',
+                                trailing: _savingNgoLocation
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: AppColors.mossGreen,
+                                        ),
+                                      )
+                                    : Text(
+                                        hasLocation ? 'Update' : 'Set location',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.mossGreen,
+                                        ),
+                                      ),
+                                onTap: _savingNgoLocation
+                                    ? null
+                                    : () => _saveNgoLocation(user.uid),
+                              );
+                            },
+                          ),
+                          const Divider(height: 0),
+                        ],
                         _SettingsRow(
                           icon: Icons.notifications_rounded,
                           label: 'Notifications',

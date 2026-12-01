@@ -112,7 +112,7 @@ class FirebaseService {
     await _db.runTransaction((tx) async {
       final snap = await tx.get(ref);
       if (!snap.exists) throw Exception('Donation not found');
-      final data = snap.data()! as Map<String, dynamic>;
+      final data = snap.data()!;
       if ((data['status'] as String?) != 'available') {
         throw Exception('This donation has already been claimed');
       }
